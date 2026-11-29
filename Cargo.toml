@@ -1,6 +1,6 @@
 [package]
 name = "hf-hitscan"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Hitscan lasers for HighFleet Steam 1.163: an ammo-bound damage type that damages along a beam instead of spawning a shell body."
 

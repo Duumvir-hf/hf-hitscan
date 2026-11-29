@@ -7,6 +7,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions are `MAJOR.MIN
 local (`2026-11-23`, `2026-11-24`). The engine-level detail behind each entry is in
 [docs/DESIGN.md](docs/DESIGN.md).
 
+## [1.0.1] — 2026-11-29
+
+**Runs on builds the Modloader cannot identify. No gameplay change.**
+
+* `version()`, the loader handshake, used to accept only the literal string `Steam 1.163`. A repacked
+  or re-signed executable makes the Modloader report `Unknown`, so the mod answered `false` and
+  `init()` refused with `needs Steam 1.163; not started` — the log of such a session shows the mod
+  loaded, warned about the version and then never installed.
+* It now refuses **only a different *known* version** and treats an empty/`unknown` report as the
+  current build, logging `version unreported (assuming Steam 1.163)` plus a warning. Nothing else
+  changed: both patch sites are still byte-checked (`0x140032f99` and the draw tick), so a genuinely
+  different executable still fails safely instead of patching blind.
+* Log's first line is now `hf_hitscan v1.0.1: …`; the config schema, the damage chain and the shipped
+  `Modloader/config/hitscan.json` are untouched.
+* Artifacts: DLL `38E37C06E3CEDE51DA6BB2EAA1B665B0CA9F29C49F71954D8F42B6ACACB7CA58` (479 744 B),
+  config `B39992F6A6AD39E94F283DBBEB7C631B890D4D1BB57F02A2BB6342DF53F15CDA`,
+  zip `hf_hitscan-v1.0.1.zip` `9A1547AC4AE2096B5B88CE080E82099F9346D660055A470F99CCD809E7002C54`;
+  55 tests.
+
 ## [1.0.0] — 2026-11-24
 
 **Packaging release. No gameplay change:** the damage chain, both patch sites (the 5-byte
