@@ -31,7 +31,7 @@ use std::{
 };
 
 use crate::{
-    mem::{i32_at, string_at, usize_at, u32_at, STRING_MAX},
+    mem::{i32_at, string_at, u32_at, usize_at, STRING_MAX},
     read, readable,
 };
 
@@ -95,7 +95,11 @@ impl Ammo {
         if length > STRING_MAX {
             return None;
         }
-        let base = if capacity >= 16 { usize_at(field)? } else { field };
+        let base = if capacity >= 16 {
+            usize_at(field)?
+        } else {
+            field
+        };
         if base < 0x1_0000 || !readable(base, length + 1) {
             return None;
         }
@@ -167,7 +171,10 @@ mod tests {
         record[0xf0..0xf6].copy_from_slice(b"shell\0");
         record[0xf0 + 0x10..0xf0 + 0x18].copy_from_slice(&5usize.to_le_bytes());
         record[0xf0 + 0x18..0xf0 + 0x20].copy_from_slice(&15usize.to_le_bytes());
-        let ammo = Ammo { record: base, item: String::new() };
+        let ammo = Ammo {
+            record: base,
+            item: String::new(),
+        };
         assert_eq!(ammo.sound_name(0xf0), Some(base + 0xf0));
 
         // Heap form: capacity 16 or more, the pointer at +0 decides.
@@ -188,8 +195,7 @@ mod tests {
         assert_eq!(ammo.sound_name(0xf0), None);
 
         // An absurd length is a bad record, not a name.
-        record[0xf0 + 0x10..0xf0 + 0x18]
-            .copy_from_slice(&(STRING_MAX as usize + 1).to_le_bytes());
+        record[0xf0 + 0x10..0xf0 + 0x18].copy_from_slice(&(STRING_MAX as usize + 1).to_le_bytes());
         assert_eq!(ammo.sound_name(0xf0), None);
     }
 }

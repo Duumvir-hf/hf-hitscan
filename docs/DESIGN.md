@@ -268,7 +268,7 @@ hf_hitscan: ammo "ITEM_AMMO_130MM": +0x154 20 (0x14), +0xcc 0x14, +0x150 100 -> 
 hf_hitscan: ammo "ITEM_AMMO_130MM": launch sound "shell_out_med_02" (kind 0xb, player close, zoom 2, volume 44.3, 1 = queued)
 hf_hitscan: shot 1: hit 1: dist 159.0 part 172 oid "MDL_ENGINE_04" cat 0x00000100 damage 7.47 applied (health 92.5)
 hf_hitscan: shot 1: hit 2: dist 171.1 part 127 oid "MDL_LEG_02" cat 0x00002000 damage 7.44 applied (health 72.6)
-hf_hitscan: shot 1: "MDL_CANNON_130" + "ITEM_AMMO_130MM" -> "laser_pierce": 6 hit(s) [4 part, 0 object, 1 frame, 0 terrain, 1 dead], 4 damaged, 0 blocked for 29.7; first "MDL_FERMA2X2_02"@159.0 (mounted), last "MDL_LEG_02"@171.1 (joint); stopped: stop_at at 214.0 u; beam to 214.0 u; blast no; 137 slot(s) / 76 candidate(s) / 113 cast(s) in 412 us (chain 88 us, of which 61 us in the game's damage/blast calls)
+hf_hitscan: shot 1: "MDL_CANNON_130" + "ITEM_AMMO_130MM" -> "laser_pierce": 6 hit(s) [4 part, 0 object, 1 frame, 0 terrain, 1 dead], 4 damaged, 0 blocked for 29.7; first "MDL_FERMA2X2_02"@159.0 (mounted), last "MDL_LEG_02"@171.1 (joint); stopped: stop_at at 214.0 u; beam to 214.0 u; blast no; 137 slot(s) / 76 candidate(s) / 113 cast(s) in 412 us (array 9 us, guard 12 us, filter 31 us, casts 78 us, 3 query; chain 488 us, of which 61 us in the game's damage/blast calls)
 ```
 
 The **launch sound line is printed once per (ammo, branch)** — not per shot — so the play check is
@@ -283,7 +283,9 @@ Per shot, the summary line carries a tally of what the beam met (`part` / `objec
 `terrain` / `dead`), **the first and last body it touched** (`"oid"@N u (joint|mounted)`, 0.8.1), how
 much was damaged or blocked, the **stop reason** - `terrain`, `stop_at`, `pierce off`, `max_parts`,
 `range`, `spent damage` or `the end of the hit list` - where the beam is drawn to (`beam to N u`),
-whether a blast was spawned, and three timings (see *Cost, and the stutter*). **Until something in that
+whether a blast was spawned, and the timings with the scan's own breakdown — `array`, `guard`,
+`filter`, `casts`, and how many real `VirtualQuery` calls it made (1.0.2, see *Cost — one
+`VirtualQuery` per body*). **Until something in that
 shot has been damaged, every individual hit is also printed with its verdict**, and so is **every hit of
 a piercing shot that found three bodies or fewer**, so a shot that seems to do nothing always explains
 itself; a shot that damages prints only its summary line (writing dozens of per-hit lines per shot is
@@ -395,11 +397,6 @@ This is also why the gate is a **bare eight-argument call**, not a `patchy` `pre
 `patch_call`: those save and spill volatile state, so a callback would receive `RCX`/`RDX`/`R8`/`R9`
 but *not* `FireShell`'s four stack arguments. A bare `call` leaves the caller's shadow space and
 stack slots exactly where `FireShell` expects them.
-
-> Side note for `hf_gun_mechanics`: its per-gun fire delay uses the `absolute_call(gate); ret` shape
-> at the two `CALL FireGuns` sites (`0x14007f7be`, `0x14007f7fe`). By the argument above that `RET`
-> cannot land on the loop continuation. It was never verified in play (v0.28.0), and it is worth
-> checking before reusing that pattern.
 
 ### The muzzle transform is vtable `+0xe8`, not `+0x18` (roadmap correction)
 
@@ -697,6 +694,52 @@ put the scan at **138–517 µs on 131–285 live bodies** (against 3.0–5.6 ms
 the walk is no longer the cost of a shot. Nothing binds a laser to 37 mm / 30 mm in the shipped
 config; at ~100 shots/s the scan would still be 1–5 % of the frame.
 
+**`VirtualQuery` was the cost, and it came back (2026-12-13, fixed in 1.0.2).** The 2026-12-13 log
+(`Highfleetcracked_2026-12-13_14-14-06.log`, 208 shots) shows the scan at **28–42 ms**, i.e. two to
+three frames per shot on a two-barrel trigger pull — *with only 166–196 live bodies*, and with `0 us
+in the game's damage/blast calls`. The numbers pin it to the guards, not the ray:
+
+| evidence | reading |
+|---|---|
+| 166 slots → 30.3 ms average, 196 slots → 35.2 ms | ~163 µs **per live body**, ~3 ms fixed per shot |
+| 188 casts in that same 30 ms | 160 µs per `b2PolygonShape::RayCast` is not possible; the casts are noise |
+| a per-body cost of ~163 µs ≈ **2 guarded reads at ~88 µs each** | the two `VirtualQuery` calls per body (`usize_at` for the slot, `readable` for the body) |
+| a benchmark outside the game, 2026-12-13 14:5x | gave 70–135 µs/call on one run and 1.25 µs on another for the *same* workload; re-run at 15:5x it gave 70–83 µs for fresh addresses and 153–165 µs for the *same address repeated*, i.e. **the benchmark is not usable** — quote the log's effective figure, not this |
+
+So the syscall was the cost, but **its price is not a constant to be quoted**: it is ~88 µs per guarded
+read in that session, 0.5–6 µs after the fix (see the play check below), and 15–100× cheaper on
+2026-11-23 when the same scan measured 138–517 µs. Treat it as "guarded reads in a per-body loop are
+unpredictable and can be the whole cost", not as a fixed number.
+
+The fix is a **range cache** (`mem::readable_extent`): a `VirtualQuery` result is remembered as
+`[base, end)` and any later address inside that range is answered without a syscall. Bodies come from
+a pool, so a whole-battle scan costs a handful of queries instead of two per body. The cache is
+`thread_local` and cleared once per shot (`reset_readable_ranges` in `try_fire`), so no read can be
+based on a proof that predates the frame. The slot pointer is also read with `read` now, because the
+one `readable_extent` over the array already proves every slot (that was the accidental second
+query).
+
+The summary line carries the breakdown that made this diagnosable, and it stays:
+`in N us (array N us, guard N us, filter N us, casts N us, N query)`. **If `guard` is ever large
+again, the guarded reads came back** — do not go looking at the ray.
+
+**Verified in play, 2026-12-13 15:21 (v1.0.2).** 16 shots at 130–207 live bodies, all into terrain
+(the test), so the chain work is unchanged:
+
+```
+... 130 slot(s) / 77 candidate(s) / 114 cast(s) in 113 us (array 0 us, guard 44 us, filter 51 us,
+    casts 6 us, 22 query; chain 992 us, of which 0 us in the game's damage/blast calls)
+... 130 slot(s) / 77 candidate(s) / 114 cast(s) in 42 us (array 0 us, guard 11 us, filter 17 us,
+    casts 2 us, 22 query; chain 112 us, of which 0 us in the game's damage/blast calls)
+```
+
+Scan 42–196 µs (average 95) for the same body counts that cost 28–42 ms — **~300×**, and the user
+confirms no hitch. Two things this log settled: the queries dropped from ~340 per shot to 22–33, and
+the *same* 22 queries cost 141 µs on one shot and 11 µs on the next, so a warm query is ~0.5 µs and a
+cold one ~6 µs. The old 88 µs/read was therefore the *pattern* of guarded reads, not a flat syscall
+price, which is exactly why no out-of-game benchmark could reproduce it.
+
+
 ### Cost, and the stutter (0.4.0)
 
 The third play check reported a **1–2 frame hitch** on the 12 000-unit blunt laser. The order of
@@ -706,8 +749,16 @@ per-shot line now separates the pieces so the next log answers it directly:
 | field | what it times |
 |---|---|
 | `in N us` | the ray (`ray::cast`) — the walk, the casts, the sort |
+| `array N us` | the one `readable_extent` that proves the body array (1.0.2) |
+| `guard N us` | `readable(body, SCAN_EXTENT)` for every slot — the `VirtualQuery` cost (1.0.2) |
+| `filter N us` | class, owner, `b2Body`, layer and `IsActive` (1.0.2) |
+| `casts N us` | the fixture walk and every shape `RayCast` (1.0.2) |
+| `N query` | real `VirtualQuery` calls the scan made (1.0.2) |
 | `chain N us` | the whole chain after the scan, **including** our log lines |
 | `of which N us in the game's damage/blast calls` | the `Body_ApplyDamage` and `Body_Explode` calls only |
+
+The four `1.0.2` fields exist because `in`/`chain`/`of which` cannot tell "one expensive cast" from
+"166 expensive guards" — and on 2026-12-13 it was the guards, at 30 ms a shot.
 
 Where the time really goes, in the order the evidence points:
 
@@ -760,12 +811,6 @@ Loaded rounds (`+0x860`), the cooldown (`+0x86c`), the reload timer (`+0x864`), 
 (`+0x870`) and the ammo table position (`+0x850`) are all written by `FireGun` *before* the patched
 call, and this mod changes none of them. There is no side test: friendly parts take damage like a
 shell would.
-
-### Coexistence hazard (H12)
-
-`hf_gun_mechanics` patches the cooldown store at `0x140032f91` (8 bytes, resuming at `0x140032f99`)
-— i.e. it jumps **into** this mod's five bytes. That is fine as long as this patch stays exactly five
-bytes and never touches `0x140032f8e..0x140032f98`. Do not grow the site.
 
 ### The beam ends on the last body it damages (expected, not a bug)
 

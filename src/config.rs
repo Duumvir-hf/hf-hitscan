@@ -389,7 +389,10 @@ fn resolve_type(name: &str, laser: &LaserType) -> Result<ResolvedType, Vec<Strin
 
     finite(&mut errors, &path, "range", laser.range);
     if laser.range.is_finite() && !(laser.range > 0.0) {
-        errors.push(format!("{path}.range: {} is not greater than 0", laser.range));
+        errors.push(format!(
+            "{path}.range: {} is not greater than 0",
+            laser.range
+        ));
     }
     finite(&mut errors, &path, "damage", laser.damage);
     if laser.damage.is_finite() && laser.damage < 0.0 {
@@ -605,13 +608,19 @@ mod tests {
         assert!(explosive.explosion);
         assert_eq!(explosive.explosive_power, 20.0);
         assert_eq!(explosive.blast_at, BlastAt::First);
-        assert!(explosive.spread > 0.0, "the explosive example scatters a little");
+        assert!(
+            explosive.spread > 0.0,
+            "the explosive example scatters a little"
+        );
 
         let incendiary = snapshot
             .laser_for_item("ITEM_AMMO_EXAMPLE3")
             .expect("example 3 is a laser type");
         assert_eq!(incendiary.name, "hitscan_incendiary");
-        assert!(incendiary.pierce, "the incendiary example pierces up to 10 parts");
+        assert!(
+            incendiary.pierce,
+            "the incendiary example pierces up to 10 parts"
+        );
         assert_eq!(incendiary.max_parts, 10);
         assert!(incendiary.ignore_armor_threshold);
         assert!(incendiary.incendiary > 0.0);
@@ -621,7 +630,10 @@ mod tests {
             .expect("example 4 is a laser type");
         assert_eq!(pierce.name, "hitscan_pierce");
         assert!(pierce.pierce);
-        assert_eq!(pierce.stop_mask, 0, "the shipped pierce example stops at nothing");
+        assert_eq!(
+            pierce.stop_mask, 0,
+            "the shipped pierce example stops at nothing"
+        );
         assert_eq!(
             pierce.blast_at,
             BlastAt::Last,
@@ -647,7 +659,9 @@ mod tests {
             BlastAt::Last
         );
         let errors = parse_at("middle").expect_err("only first/last exist");
-        assert!(errors.iter().any(|error| error.contains("first") || error.contains("last")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("first") || error.contains("last")));
     }
 
     /// `impact` is optional (older files keep working) and its numbers are validated like the rest.
@@ -656,7 +670,11 @@ mod tests {
         let snapshot = parse(r#"{ "types": { "a": { "range": 10.0 } }, "shells": {} }"#)
             .expect("no impact block is fine");
         assert!(!snapshot.types[0].explosion, "no blast unless asked for");
-        assert_eq!(snapshot.types[0].blast_at, BlastAt::First, "default is the entry");
+        assert_eq!(
+            snapshot.types[0].blast_at,
+            BlastAt::First,
+            "default is the entry"
+        );
         assert_eq!(snapshot.types[0].explosive_power, 20.0);
 
         let snapshot = parse(
@@ -670,12 +688,13 @@ mod tests {
             r#"{ "types": { "a": { "impact": { "explosive_power": -1.0 } } }, "shells": {} }"#,
         )
         .expect_err("a negative power is meaningless");
-        assert!(errors.iter().any(|error| error.contains("impact.explosive_power")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("impact.explosive_power")));
 
-        let errors = parse(
-            r#"{ "types": { "a": { "impact": { "explosoin": true } } }, "shells": {} }"#,
-        )
-        .expect_err("a typo in the new block must not be silent");
+        let errors =
+            parse(r#"{ "types": { "a": { "impact": { "explosoin": true } } }, "shells": {} }"#)
+                .expect_err("a typo in the new block must not be silent");
         assert!(errors.iter().any(|error| error.contains("explosoin")));
     }
 
@@ -762,7 +781,10 @@ mod tests {
             let text = format!(
                 r#"{{ "types": {{ "a": {{ "visual": {{ "{key}": {value} }} }} }}, "shells": {{}} }}"#
             );
-            assert!(parse(&text).is_err(), "visual.{key} = {value} must be rejected");
+            assert!(
+                parse(&text).is_err(),
+                "visual.{key} = {value} must be rejected"
+            );
         }
         let text = r#"{
             "types": { "a": { "pierce": { "max_parts": -1 } } },
@@ -794,15 +816,17 @@ mod tests {
     /// pinpoint; every finite value from 0 up is taken as written (no clamp).
     #[test]
     fn spread_is_radians_optional_and_unclamped() {
-        let snapshot = parse(r#"{ "types": { "a": { "range": 10.0 } }, "shells": {} }"#)
-            .expect("valid");
+        let snapshot =
+            parse(r#"{ "types": { "a": { "range": 10.0 } }, "shells": {} }"#).expect("valid");
         assert_eq!(snapshot.types[0].spread, 0.0, "absent spread is pinpoint");
 
-        let snapshot = parse(
-            r#"{ "types": { "a": { "range": 10.0, "spread": 0.05 } }, "shells": {} }"#,
-        )
-        .expect("valid");
-        assert_eq!(snapshot.types[0].spread, 0.05, "stored as written, in radians");
+        let snapshot =
+            parse(r#"{ "types": { "a": { "range": 10.0, "spread": 0.05 } }, "shells": {} }"#)
+                .expect("valid");
+        assert_eq!(
+            snapshot.types[0].spread, 0.05,
+            "stored as written, in radians"
+        );
 
         // Vanilla's two values, and a value no sane config would use, all pass through untouched.
         for value in ["0.02", "3.14159", "6.28318"] {
@@ -838,7 +862,10 @@ mod tests {
             "shells": {}
         }"#;
         let errors = parse(text).expect_err("an unknown name is not a number");
-        assert!(errors.iter().any(|error| error.contains("turret")), "{errors:?}");
+        assert!(
+            errors.iter().any(|error| error.contains("turret")),
+            "{errors:?}"
+        );
     }
 
     #[test]
@@ -853,7 +880,10 @@ mod tests {
         assert!(on.pierce);
         assert_eq!(on.stop_mask, 64);
         assert_eq!(on.max_parts, 12);
-        assert!(!on.through_terrain, "the ground still stops a shot by default");
+        assert!(
+            !on.through_terrain,
+            "the ground still stops a shot by default"
+        );
         assert!(!off.pierce);
     }
 
@@ -918,10 +948,7 @@ mod tests {
             "types": { "a": { "visual": { "glow_color": "#40FFAA00" } } },
             "shells": {}
         }"##;
-        assert_eq!(
-            parse(text).expect("valid").types[0].glow_color,
-            0x40FF_AA00
-        );
+        assert_eq!(parse(text).expect("valid").types[0].glow_color, 0x40FF_AA00);
     }
 
     #[test]

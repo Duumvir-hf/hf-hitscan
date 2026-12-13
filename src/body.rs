@@ -190,7 +190,12 @@ pub(crate) unsafe fn explode(part: usize, power: f32) -> bool {
     // SAFETY: the caller proved the body readable, which covers `+0x2dc`.
     let previous = unsafe { read::<f32>(part + EXPLOSIVE_POWER) };
     // SAFETY: `+0x2dc` is inside the same allocation.
-    unsafe { field.add(EXPLOSIVE_POWER).cast::<f32>().write_unaligned(power) };
+    unsafe {
+        field
+            .add(EXPLOSIVE_POWER)
+            .cast::<f32>()
+            .write_unaligned(power)
+    };
     let explode: FnExplode = unsafe { std::mem::transmute(EXPLODE) };
     // SAFETY: the explode routine is the 1.163 `Body_Explode` and `part` is a live body.
     let ran = unsafe { explode(part as *mut u8) } != 0;
@@ -261,7 +266,11 @@ mod tests {
     fn a_frame_is_the_class_word_0x1f() {
         assert_eq!(CLASS, 0x28);
         assert_eq!(FRAME_CLASS, 0x1f);
-        assert_ne!(FRAME_CLASS & 0xf, 0, "a frame passes the aim ray's `& 0xf == 0xf` filter");
+        assert_ne!(
+            FRAME_CLASS & 0xf,
+            0,
+            "a frame passes the aim ray's `& 0xf == 0xf` filter"
+        );
     }
 
     #[test]

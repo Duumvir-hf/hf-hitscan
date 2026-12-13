@@ -53,7 +53,7 @@
 //! gun's `Body*` instead of the freshly created shell body, because this mod creates no shell; the
 //! gun is at the same place at t = 0 and is a valid `Node`.
 //!
-//! The mod's own entry bytes check is the one `hf_gun_mechanics` uses: if `playSFXSound_` does not
+//! The mod's own entry bytes check: if `playSFXSound_` does not
 //! start with `48 8b c4 48 89 58 08 48`, the sound is reported once and skipped. The **shot** is
 //! never affected — [`crate::damage::try_fire`] calls this from `catch_unwind` and ignores the
 //! result.
@@ -129,7 +129,7 @@ const NAME_MAX: usize = 128;
 const IMAGE_BASE: usize = 0x1_4000_0000;
 const IMAGE_SPAN: usize = 0x1000_0000;
 
-/// `playSFXSound_`'s 13 arguments, exactly as `hf_gun_mechanics\src\sound.rs` proved them in play
+/// `playSFXSound_`'s 13 arguments, exactly as proved in play
 /// (and as the vanilla cannon calls pass them: both float pointers `NULL`, no loop).
 type FnPlaySfx = unsafe extern "C" fn(
     i32,       // kind
@@ -299,7 +299,10 @@ fn c_name(pointer: *const u8) -> String {
     }
     // SAFETY: `readable_extent` proved the range readable.
     let bytes = unsafe { std::slice::from_raw_parts(pointer, extent) };
-    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
@@ -368,8 +371,8 @@ pub(crate) fn launch(ammo: &Ammo, gun: usize, owner: usize) {
     // NUL-terminated constant. The returned pointer is the c_str of a global string that is only
     // valid until the next call, so it is used immediately and never stored.
     let build: FnBuildName = unsafe { std::mem::transmute(BUILD_NAME) };
-    // SAFETY: `site_looks_right` proved the entry point and the declaration is `hf_gun_mechanics`'s
-    // (proved in play).
+    // SAFETY: `site_looks_right` proved the entry point and the declaration is the one
+    // proved in play.
     let play: FnPlaySfx = unsafe { std::mem::transmute(PLAY_SFX) };
     let mut built = String::new();
     let mut result = -1.0f32;
@@ -467,8 +470,16 @@ mod tests {
     #[test]
     fn the_branch_matches_vanillas_nested_test() {
         for zoom in [-3, 0, 1, 2, 3] {
-            assert_eq!(branch_for(true, zoom), Branch::PlayerClose, "player, zoom {zoom}");
-            assert_eq!(branch_for(false, zoom), Branch::EnemyClose, "enemy, zoom {zoom}");
+            assert_eq!(
+                branch_for(true, zoom),
+                Branch::PlayerClose,
+                "player, zoom {zoom}"
+            );
+            assert_eq!(
+                branch_for(false, zoom),
+                Branch::EnemyClose,
+                "enemy, zoom {zoom}"
+            );
         }
         for zoom in [4, 5, 40] {
             assert_eq!(branch_for(true, zoom), Branch::Far, "player, zoom {zoom}");
@@ -483,7 +494,11 @@ mod tests {
         assert_eq!(field_for(Branch::PlayerClose), (0xf0, 3));
         assert_eq!(field_for(Branch::EnemyClose), (0x110, 4));
         assert_eq!(field_for(Branch::Far), (0x130, 4));
-        assert_eq!(SHELL_OUT + 0x20, SHELL_ENEMY, "the record's fields are 0x20 apart");
+        assert_eq!(
+            SHELL_OUT + 0x20,
+            SHELL_ENEMY,
+            "the record's fields are 0x20 apart"
+        );
         assert_eq!(SHELL_ENEMY + 0x20, SHELL_FAR);
     }
 
@@ -495,14 +510,21 @@ mod tests {
         assert_eq!(volume(80.0, true), 40.0);
         assert_eq!(volume(f32::NAN, false), 87.5);
         assert_eq!(volume(f32::NAN, true), 43.75);
-        assert_eq!(volume(1000.0, false), 1000.0, "no clamp: the game's own roll is used");
+        assert_eq!(
+            volume(1000.0, false),
+            1000.0,
+            "no clamp: the game's own roll is used"
+        );
     }
 
     #[test]
     fn the_image_check_rejects_a_slot_outside_the_module() {
         assert!(in_image(PLAY_SFX), "playSFXSound_ is inside the image");
         assert!(in_image(BUILD_NAME), "Sound_BuildName is inside the image");
-        assert!(!in_image(0x1_0000), "a heap/stack address is not a vtable slot");
+        assert!(
+            !in_image(0x1_0000),
+            "a heap/stack address is not a vtable slot"
+        );
         assert!(!in_image(IMAGE_BASE + IMAGE_SPAN), "past the image span");
     }
 }

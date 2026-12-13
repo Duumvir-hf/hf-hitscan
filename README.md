@@ -6,7 +6,7 @@ Cannon ammo you bind in the config stops spawning a shell. Instead the shot cast
 muzzle, damages every part it crosses, draws a short-lived beam and plays the ammo's own launch sound.
 No shell, no tracer, no travel time — the damage is where you point, on the frame you fire.
 
-Version **1.0.0** · MIT · [changelog](CHANGELOG.md) · [design notes and engine reference](docs/DESIGN.md)
+Version **1.0.2** · MIT · [changelog](CHANGELOG.md) · [design notes and engine reference](docs/DESIGN.md)
 
 ---
 
@@ -47,12 +47,12 @@ Version **1.0.0** · MIT · [changelog](CHANGELOG.md) · [design notes and engin
 2. Start the game. The Modloader log must show:
 
    ```
-   hf_hitscan v1.0.0: image base 0x140000000, version Steam 1.163
+   hf_hitscan v1.0.2: image base 0x140000000, version Steam 1.163
    hf_hitscan: 4 type(s), 4 shell binding(s)
    hf_hitscan: FireGun call site verified at 0x140032f99 (CALL FireShell 0x1400300d0)
    hf_hitscan: draw tick verified at 0x14029c5c0 (BattleHud_DrawCombatMarkers entry)
    Installed 2 permanent patch(es) using 1 shared trampoline page(s)
-   hf_hitscan v1.0.0: 2 hook(s) installed; config 4 type(s) / 4 shell binding(s); …
+   hf_hitscan v1.0.2: 2 hook(s) installed; config 4 type(s) / 4 shell binding(s); …
    ```
 
    If the fire hook is refused, nothing is installed at all. If only the draw tick is refused
@@ -218,10 +218,8 @@ Most "the laser does not damage / pierce / explode" reports are one of these, an
 * **`incendiary` ignition is the game's own fire model**: fuel and engines burn and feed themselves,
   trusses/blocks/bridge/guns/ammo catch fire but cannot feed it, and armour never burns (it has no
   `m_burn_hp`). The dose is applied only to parts the damage call accepted.
-* **Coexistence:** this mod patches the five bytes of `CALL FireShell` at `0x140032f99` and resumes
-  with an explicit jump to `0x140032f9e`. `hf_gun_mechanics` patches the cooldown store at
-  `0x140032f91` and resumes *into* those bytes, so both can be installed together as long as this
-  patch stays exactly five bytes.
+* **Patch site:** this mod patches the five bytes of `CALL FireShell` at `0x140032f99` and resumes
+  with an explicit jump to `0x140032f9e`. Keep the patch exactly five bytes.
 
 ## Verification status
 
@@ -252,17 +250,17 @@ The per-shot log is the evidence; the sessions are listed in the changelog.
 
 ```
 hf_hitscan\
-  Cargo.toml, Cargo.lock, src\        the crate (9 modules, 55 unit tests)
+  Cargo.toml, Cargo.lock, src\        the crate (9 modules, 57 unit tests)
   README.md                           this page
   CHANGELOG.md                        one entry per build, with every DLL sha256
   docs\DESIGN.md                      engine reference: fixtures, patch sites, blast, beam, sound, cost
   release\Modloader\mods\hf_hitscan.dll
   release\Modloader\config\hitscan.json
-  hf_hitscan-v1.0.0.zip               the two files above, ready to drop in
+  hf_hitscan-v1.0.2.zip               the two files above, ready to drop in
 ```
 
 Built on **logdot's** [Highfleet-Modloader](https://github.com/logdot/Highfleet-Modloader) and
-`patchy-rs`, with the mod API and the loader's patch discipline from `hf_gun_mechanics`. The engine
+`patchy-rs`, with the mod API and the loader's patch discipline. The engine
 facts come from the author's own Ghidra work on Steam 1.163 and are recorded in `docs/DESIGN.md`.
 
 **MIT licence**, © 2026 Duumvir-hf. See [LICENSE](LICENSE).

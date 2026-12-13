@@ -54,7 +54,7 @@
 //! them to `GlobalNode_` (`(*GlobalNode_ + 0x50)(GlobalNode_, body, 0, 0)`). They are therefore not
 //! excluded (your own old shells can be hit by a later laser) and, since 0.7.0, they take damage.
 
-use std::mem::size_of;
+use std::{mem::size_of, time::Instant};
 
 use crate::{
     body::{self, B2_BODY, CLASS, LAYER, OWNER, SCAN_EXTENT, VT_IS_ACTIVE, VT_RAY_CAST},
@@ -122,12 +122,45 @@ pub(crate) struct Hit {
     pub(crate) fraction: f32,
 }
 
-/// What one scan cost, for hazard H14.
+/// What one scan cost, for hazard H14 and for the next "why is a shot slow" report.
+///
+/// The four phase timers exist because a 30 ms scan (2026-12-13) was *not* the raycasts and *not*
+/// the body count: it was two `VirtualQuery` syscalls per body, and without a breakdown the summary
+/// line could not say so. Keep them — `cast(s)` alone cannot distinguish "one expensive cast" from
+/// "166 expensive guards".
 #[derive(Default)]
 pub(crate) struct Stats {
     pub(crate) slots: usize,
     pub(crate) candidates: usize,
     pub(crate) casts: usize,
+    /// The one query that proves the body array.
+    pub(crate) array_nanos: u128,
+    /// `readable(body, SCAN_EXTENT)` for every slot — the `VirtualQuery` cost, if any.
+    pub(crate) guard_nanos: u128,
+    /// Class, owner, b2 body, layer and `IsActive`.
+    pub(crate) filter_nanos: u128,
+    /// The fixture walk and every shape `RayCast`.
+    pub(crate) cast_nanos: u128,
+    /// Real `VirtualQuery` calls the scan made.
+    pub(crate) queries: u64,
+}
+
+impl Stats {
+    pub(crate) fn array_us(&self) -> u128 {
+        self.array_nanos / 1_000
+    }
+
+    pub(crate) fn guard_us(&self) -> u128 {
+        self.guard_nanos / 1_000
+    }
+
+    pub(crate) fn filter_us(&self) -> u128 {
+        self.filter_nanos / 1_000
+    }
+
+    pub(crate) fn cast_us(&self) -> u128 {
+        self.cast_nanos / 1_000
+    }
 }
 
 /// Walk the body array and cast every fixture, nearest hit first, one entry per body.
@@ -142,10 +175,16 @@ pub(crate) fn cast(shooter: usize, muzzle: Vec2, d: Vec2, range: f32) -> (Vec<Hi
     if count == 0 {
         return (hits, stats);
     }
-    // One query for the whole array; per-slot queries would be 15 000 syscalls.
+    // One query for the whole array; per-slot queries would be up to 20 000 syscalls. The returned
+    // extent is also what proves every slot below readable, so the slots are read with `read`
+    // rather than through `usize_at`.
+    let array_started = Instant::now();
     let count = readable_extent(BODY_ARRAY, count * size_of::<usize>()) / size_of::<usize>();
+    stats.array_nanos = array_started.elapsed().as_nanos();
     if count == 0 {
-        log::warn!("hf_hitscan: the body array {BODY_ARRAY:#x} is not readable; the ray is skipped");
+        log::warn!(
+            "hf_hitscan: the body array {BODY_ARRAY:#x} is not readable; the ray is skipped"
+        );
         return (hits, stats);
     }
 
@@ -165,36 +204,31 @@ pub(crate) fn cast(shooter: usize, muzzle: Vec2, d: Vec2, range: f32) -> (Vec<Hi
     let mut shapes = ShapeCache::default();
 
     for slot in 0..count {
-        let Some(body) = usize_at(BODY_ARRAY + slot * size_of::<usize>()) else {
+        // The array extent proved every slot readable, so this is a plain read, not a query.
+        // SAFETY: `readable_extent` above proved `count * size_of::<usize>()` bytes readable.
+        let body = unsafe { read::<usize>(BODY_ARRAY + slot * size_of::<usize>()) };
+        if body == 0 {
             continue;
-        };
+        }
+
+        let guard_started = Instant::now();
         // The one check per body: it is a readable allocation covering every field read below.
-        if body == 0 || !readable(body, SCAN_EXTENT) {
+        let guarded = readable(body, SCAN_EXTENT);
+        stats.guard_nanos += guard_started.elapsed().as_nanos();
+        if !guarded {
             continue;
         }
         stats.slots += 1;
 
-        // SAFETY: `SCAN_EXTENT` bytes at `body` were just proved readable.
-        let class = unsafe { read::<u8>(body + CLASS) };
-        if class & 0xf != 0xf {
+        let filter_started = Instant::now();
+        let b2 = candidate(&mut actives, shooter, body);
+        stats.filter_nanos += filter_started.elapsed().as_nanos();
+        let Some(b2) = b2 else {
             continue;
-        }
-        let owner = unsafe { read::<usize>(body + OWNER) };
-        if shooter != 0 && owner == shooter {
-            continue;
-        }
-        let b2 = unsafe { read::<usize>(body + B2_BODY) };
-        if b2 == 0 {
-            continue;
-        }
-        if unsafe { read::<u32>(body + LAYER) } == 0 {
-            continue;
-        }
-        if !actives.is_active(body) {
-            continue;
-        }
+        };
         stats.candidates += 1;
 
+        let cast_started = Instant::now();
         // SAFETY: Box2D owns `b2` and its fixture chain; the body was validated and nothing this
         // mod does can destroy it during the scan.
         let mut fixture = unsafe { read::<usize>(b2 + B2_FIXTURE_LIST) };
@@ -231,7 +265,8 @@ pub(crate) fn cast(shooter: usize, muzzle: Vec2, d: Vec2, range: f32) -> (Vec<Hi
                             // same own-body exclusion as the array walk.
                             if !readable(part, body::DAMAGE_EXTENT) {
                                 part = 0;
-                            } else if shooter != 0 && unsafe { read::<usize>(part + OWNER) } == shooter
+                            } else if shooter != 0
+                                && unsafe { read::<usize>(part + OWNER) } == shooter
                             {
                                 part = 0;
                             }
@@ -247,7 +282,9 @@ pub(crate) fn cast(shooter: usize, muzzle: Vec2, d: Vec2, range: f32) -> (Vec<Hi
             }
             fixture = next;
         }
+        stats.cast_nanos += cast_started.elapsed().as_nanos();
     }
+    stats.queries = crate::mem::readable_queries();
 
     hits.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
     // A part can own several fixtures, and another body can sit between two of them, so this is a
@@ -260,6 +297,31 @@ pub(crate) fn cast(shooter: usize, muzzle: Vec2, d: Vec2, range: f32) -> (Vec<Hi
         }
     }
     (unique, stats)
+}
+
+/// The per-body filters `Hud_DrawAimRay` applies, plus the own-creature exclusion: the `b2Body`
+/// when this body is worth casting at.
+///
+/// Split out of the loop only so the summary line can say how much of the scan was spent here
+/// rather than in the guards or the casts.
+fn candidate(actives: &mut ActiveCache, shooter: usize, body: usize) -> Option<usize> {
+    // SAFETY: the caller proved `SCAN_EXTENT` bytes at `body` readable.
+    let class = unsafe { read::<u8>(body + CLASS) };
+    if class & 0xf != 0xf {
+        return None;
+    }
+    let owner = unsafe { read::<usize>(body + OWNER) };
+    if shooter != 0 && owner == shooter {
+        return None;
+    }
+    let b2 = unsafe { read::<usize>(body + B2_BODY) };
+    if b2 == 0 {
+        return None;
+    }
+    if unsafe { read::<u32>(body + LAYER) } == 0 {
+        return None;
+    }
+    actives.is_active(body).then_some(b2)
 }
 
 /// `IsActive` with the vtable and the entry resolved once per distinct vtable instead of once per
@@ -350,12 +412,18 @@ mod tests {
         assert_eq!(FIXTURE_TRANSFORM, 0x10, "m_body (its m_xf is +0xc)");
         assert_eq!(FIXTURE_SHAPE, 0x18, "m_shape");
         assert_eq!(FIXTURE_USER_DATA, 0x40, "m_userData = the part Body");
-        assert!(FIXTURE_USER_DATA + size_of::<usize>() <= 0x48, "a fixture is 0x48 bytes");
+        assert!(
+            FIXTURE_USER_DATA + size_of::<usize>() <= 0x48,
+            "a fixture is 0x48 bytes"
+        );
     }
 
     #[test]
     fn the_ray_endpoints_are_scaled_into_b2_units() {
-        let muzzle = Vec2 { x: 1000.0, y: -500.0 };
+        let muzzle = Vec2 {
+            x: 1000.0,
+            y: -500.0,
+        };
         let d = Vec2 { x: 0.0, y: 1.0 };
         let range = 3000.0;
         assert_eq!(muzzle.x * WORLD_TO_B2, 50.0);

@@ -15,7 +15,7 @@
 //! ```text
 //! 140032f88  MOV  dword ptr [RSP + 0x28], ESI      ; FireShell arg6 = FireGun's own `unused`
 //! 140032f8c  MOV  byte ptr [RSP + 0x20], 1         ; FireShell arg5 = mirror_angle
-//! 140032f91  MOVSS dword ptr [RDI + 0x86c], XMM7   ; the cooldown store (hf_gun_mechanics)
+//! 140032f91  MOVSS dword ptr [RDI + 0x86c], XMM7   ; the cooldown store
 //! 140032f99  CALL 0x1400300d0                      ; <-- the five bytes this mod replaces
 //! 140032f9e  JMP  0x140032ef2                      ; epilogue, AL = FireShell's return value
 //! ```
@@ -32,8 +32,7 @@
 //! have pushed, so at trampoline entry `[RSP]` is whatever sits beneath `FireGun`'s frame — a
 //! `RET` there would jump into garbage. The trampoline therefore does `absolute_call(fire_gate)`
 //! and then an explicit `relative_jump` to `0x140032f9e`, exactly where the vanilla call would
-//! have continued, with `AL` = the gate's return value. (The same `call … ; ret` shape is what
-//! `hf_gun_mechanics` uses for its `FireGuns` gate, which is one reason not to copy it.)
+//! have continued, with `AL` = the gate's return value.
 //!
 //! # Argument frame
 //!
@@ -79,7 +78,6 @@ mod sound;
 
 use std::{
     ffi::{c_char, CStr},
-    mem::{size_of, MaybeUninit},
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -88,10 +86,7 @@ use std::{
 };
 
 use patchy::{PatchSession, ReturnType, Trampoline};
-use windows_sys::Win32::System::{
-    LibraryLoader::GetModuleHandleA,
-    Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS},
-};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
 
 const IMAGE_BASE: usize = 0x1_4000_0000;
 const _: () = assert!(IMAGE_BASE == 0x140000000);
@@ -286,43 +281,9 @@ pub(crate) unsafe fn read<T: Copy>(address: usize) -> T {
     unsafe { (address as *const T).read_unaligned() }
 }
 
-/// True when `size` bytes at `address` sit in a committed, readable, guard-free page.
-pub(crate) fn readable(address: usize, size: usize) -> bool {
-    readable_extent(address, size) >= size
-}
-
-/// How many bytes (up to `max`) are committed, readable and guard-free from `address` **inside its
-/// current region**. Lets a whole-array walk do one query instead of one per element.
-pub(crate) fn readable_extent(address: usize, max: usize) -> usize {
-    if address < 0x1_0000 {
-        return 0;
-    }
-    let mut information = MaybeUninit::<MEMORY_BASIC_INFORMATION>::uninit();
-    // SAFETY: VirtualQuery only inspects an address; the buffer is sized and aligned for the struct.
-    let queried = unsafe {
-        VirtualQuery(
-            address as *const _,
-            information.as_mut_ptr(),
-            size_of::<MEMORY_BASIC_INFORMATION>(),
-        )
-    };
-    if queried != size_of::<MEMORY_BASIC_INFORMATION>() {
-        return 0;
-    }
-    // SAFETY: VirtualQuery returned a complete structure.
-    let information = unsafe { information.assume_init() };
-    if information.State != MEM_COMMIT
-        || information.Protect == PAGE_NOACCESS
-        || information.Protect & PAGE_GUARD != 0
-    {
-        return 0;
-    }
-    let region_offset = address.saturating_sub(information.BaseAddress as usize);
-    information
-        .RegionSize
-        .saturating_sub(region_offset)
-        .min(max)
-}
+// The readability guard lives in `mem` because it now caches the ranges `VirtualQuery` reports: a
+// query per body was the whole cost of a shot on a machine where the call takes ~100 us.
+pub(crate) use mem::{readable, readable_extent, reset_readable_ranges};
 
 /// Target of the five-byte `CALL rel32` at `site`, or `None` when the bytes are not such a call.
 fn call_target(site: usize) -> Option<usize> {
@@ -354,7 +315,9 @@ fn wait_for_call_site() -> Result<(), String> {
                 return Ok(());
             }
             Some(target) => {
-                last = format!("the CALL at {SITE:#x} reaches {target:#x}, not FireShell {FIRE_SHELL:#x}");
+                last = format!(
+                    "the CALL at {SITE:#x} reaches {target:#x}, not FireShell {FIRE_SHELL:#x}"
+                );
             }
             None => last = format!("no readable `E8 rel32` at {SITE:#x}"),
         }
@@ -371,7 +334,8 @@ fn wait_for_draw_tick() -> Result<(), String> {
     for attempt in 0..=20 {
         if readable(DRAW_TICK, DRAW_TICK_SIZE) {
             // SAFETY: the range was just proved readable.
-            let bytes = unsafe { std::slice::from_raw_parts(DRAW_TICK as *const u8, DRAW_TICK_SIZE) };
+            let bytes =
+                unsafe { std::slice::from_raw_parts(DRAW_TICK as *const u8, DRAW_TICK_SIZE) };
             if bytes == DRAW_TICK_PROLOGUE {
                 if attempt > 0 {
                     log::info!("hf_hitscan: {DRAW_TICK:#x} matched after {attempt} retr(ies)");
@@ -387,7 +351,9 @@ fn wait_for_draw_tick() -> Result<(), String> {
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    Err(format!("{last}; the beam is not drawn (damage is unaffected)"))
+    Err(format!(
+        "{last}; the beam is not drawn (damage is unaffected)"
+    ))
 }
 
 /// Verify both sites and install the two hooks. Returns the number of hooks installed.
@@ -397,7 +363,9 @@ fn wait_for_draw_tick() -> Result<(), String> {
 /// installed.
 unsafe fn install() -> Result<usize, String> {
     wait_for_call_site()?;
-    log::info!("hf_hitscan: FireGun call site verified at {SITE:#x} (CALL FireShell {FIRE_SHELL:#x})");
+    log::info!(
+        "hf_hitscan: FireGun call site verified at {SITE:#x} (CALL FireShell {FIRE_SHELL:#x})"
+    );
 
     let draw_tick = wait_for_draw_tick();
     match &draw_tick {
@@ -579,7 +547,11 @@ mod tests {
     fn the_site_is_the_call_and_the_continuation_is_the_next_instruction() {
         assert_eq!(SITE, 0x140032f99);
         assert_eq!(FIRE_SHELL, 0x1400300d0);
-        assert_eq!(RESUME, SITE + SITE_SIZE, "the epilogue jump follows the call");
+        assert_eq!(
+            RESUME,
+            SITE + SITE_SIZE,
+            "the epilogue jump follows the call"
+        );
     }
 
     /// The trampoline must call the gate and then land on `0x140032f9e` — not `RET` into the
@@ -629,8 +601,14 @@ mod tests {
     #[test]
     fn the_draw_tick_site_starts_with_the_two_replayed_instructions() {
         assert_eq!(DRAW_TICK, 0x14029c5c0);
-        assert_eq!(DRAW_TICK_SIZE, 7, "MOV RAX,RSP is 3 bytes; MOV [RAX+0x10],RBX is 4");
-        assert_eq!(DRAW_TICK_PROLOGUE, [0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10]);
+        assert_eq!(
+            DRAW_TICK_SIZE, 7,
+            "MOV RAX,RSP is 3 bytes; MOV [RAX+0x10],RBX is 4"
+        );
+        assert_eq!(
+            DRAW_TICK_PROLOGUE,
+            [0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x10]
+        );
         assert_eq!(DRAW_TICK + DRAW_TICK_SIZE, 0x14029c5c7, "continuation");
         // Both are position-independent, which is what lets the trampoline replay them verbatim.
         assert!(!DRAW_TICK_PROLOGUE.contains(&0xE8), "no relative call");
@@ -641,18 +619,33 @@ mod tests {
     #[test]
     fn the_draw_tick_trampoline_replays_the_prologue_and_realigns_the_stack() {
         const ADDRESS: usize = 0x1_7000_0000;
-        let code = draw_tick_trampoline().build(ADDRESS).expect("trampoline builds");
+        let code = draw_tick_trampoline()
+            .build(ADDRESS)
+            .expect("trampoline builds");
 
-        assert_eq!(&code[..DRAW_TICK_SIZE], &DRAW_TICK_PROLOGUE, "stolen bytes first");
+        assert_eq!(
+            &code[..DRAW_TICK_SIZE],
+            &DRAW_TICK_PROLOGUE,
+            "stolen bytes first"
+        );
         assert_eq!(
             &code[DRAW_TICK_SIZE..DRAW_TICK_SIZE + STACK_DOWN.len()],
             &STACK_DOWN,
             "RSP -= 8 before the preserved call"
         );
         let tail = code.len() - STACK_UP.len() - 5;
-        assert_eq!(&code[tail..tail + STACK_UP.len()], &STACK_UP, "RSP += 8 after it");
-        assert_eq!(code[tail + STACK_UP.len()], 0xE9, "explicit jump back into the HUD");
-        let displacement = i32::from_le_bytes(code[tail + STACK_UP.len() + 1..].try_into().unwrap());
+        assert_eq!(
+            &code[tail..tail + STACK_UP.len()],
+            &STACK_UP,
+            "RSP += 8 after it"
+        );
+        assert_eq!(
+            code[tail + STACK_UP.len()],
+            0xE9,
+            "explicit jump back into the HUD"
+        );
+        let displacement =
+            i32::from_le_bytes(code[tail + STACK_UP.len() + 1..].try_into().unwrap());
         assert_eq!(
             (ADDRESS + code.len()) as i64 + displacement as i64,
             (DRAW_TICK + DRAW_TICK_SIZE) as i64,
@@ -676,7 +669,15 @@ mod tests {
         let entry_rsp: i32 = 8;
         let preserved_call: i32 = 7 * 8 + 0x88;
         assert_eq!(preserved_call % 16, 0, "patchy assumes an aligned hook");
-        assert_eq!((entry_rsp - 8) % 16, 0, "STACK_DOWN puts RSP on a 16-byte boundary");
-        assert_eq!((entry_rsp - 8 + preserved_call) % 16, 0, "so the hook's CALL is aligned");
+        assert_eq!(
+            (entry_rsp - 8) % 16,
+            0,
+            "STACK_DOWN puts RSP on a 16-byte boundary"
+        );
+        assert_eq!(
+            (entry_rsp - 8 + preserved_call) % 16,
+            0,
+            "so the hook's CALL is aligned"
+        );
     }
 }

@@ -65,7 +65,7 @@ use std::{
 
 use crate::{
     ammo, ammo::Ammo, beam, body, config::BlastAt, config::ResolvedType, mem, ray, read, sound,
-    CONFIG, Vec2,
+    Vec2, CONFIG,
 };
 
 static SHOT: AtomicU64 = AtomicU64::new(0);
@@ -105,6 +105,9 @@ pub(crate) unsafe fn try_fire(gun: *mut u8, dir: *const Vec2, ammo_position: i32
     let shot = SHOT.fetch_add(1, Ordering::Relaxed) + 1;
     let verbose = crate::verbose();
     let started = Instant::now();
+    // Every readable-range proof below belongs to this shot only (see `mem`): a cached range must
+    // never outlive the frame it was measured in.
+    crate::reset_readable_ranges();
 
     // Phase 5.5: vanilla's cannon scatter — **one** uniform roll in `[-spread, +spread]` radians,
     // applied as a rotation of the firing direction before the scan (roadmap §5.13). The muzzle does
@@ -129,7 +132,11 @@ pub(crate) unsafe fn try_fire(gun: *mut u8, dir: *const Vec2, ammo_position: i32
     } else {
         0.0
     };
-    let d = if scatter == 0.0 { d } else { rotate(d, scatter) };
+    let d = if scatter == 0.0 {
+        d
+    } else {
+        rotate(d, scatter)
+    };
 
     let shooter = mem::usize_at(gun + body::OWNER).unwrap_or(0);
     if shooter == 0 && verbose {
@@ -356,7 +363,11 @@ pub(crate) unsafe fn try_fire(gun: *mut u8, dir: *const Vec2, ammo_position: i32
         // laser touch the missile?"), so it prints even when the shot has already damaged something.
         if loud {
             let oid = mem::string_at(part_body + body::OID).unwrap_or_default();
-            let verdict = if applied != 0 { "applied" } else { "blocked by armour" };
+            let verdict = if applied != 0 {
+                "applied"
+            } else {
+                "blocked by armour"
+            };
             if kind == HitKind::Part {
                 log::info!(
                     "hf_hitscan: shot {shot}: hit {}: dist {distance:.1} part {part} oid {oid:?} \
@@ -458,8 +469,10 @@ pub(crate) unsafe fn try_fire(gun: *mut u8, dir: *const Vec2, ammo_position: i32
              {damaged} damaged, {blocked} blocked for {total:.1}; first {first_hit}, last \
              {last_hit}; stopped: {stopped}; beam to {beam_end:.1} u{scatter_note}; blast {blast}; \
              {slots} \
-             slot(s) / {candidates} candidate(s) / {casts} cast(s) in {scan_micros} us (chain \
-             {chain} us, of which {apply_micros} us in the game's damage/blast calls)",
+             slot(s) / {candidates} candidate(s) / {casts} cast(s) in {scan_micros} us (array \
+             {array_us} us, guard {guard_us} us, filter {filter_us} us, casts {cast_us} us, \
+             {queries} query; chain {chain} us, of which {apply_micros} us in the game's \
+             damage/blast calls)",
             gun = mem::string_at(gun + body::OID).unwrap_or_else(|| "?".to_owned()),
             item = ammo.item,
             laser = laser.name,
@@ -472,13 +485,26 @@ pub(crate) unsafe fn try_fire(gun: *mut u8, dir: *const Vec2, ammo_position: i32
             damaged = tally.damaged,
             blocked = tally.blocked,
             total = total_damage,
-            first_hit = if first_hit.is_empty() { "-" } else { first_hit.as_str() },
-            last_hit = if last_hit.is_empty() { "-" } else { last_hit.as_str() },
+            first_hit = if first_hit.is_empty() {
+                "-"
+            } else {
+                first_hit.as_str()
+            },
+            last_hit = if last_hit.is_empty() {
+                "-"
+            } else {
+                last_hit.as_str()
+            },
             scatter_note = scatter_note.as_str(),
             blast = blast.as_str(),
             slots = stats.slots,
             candidates = stats.candidates,
             casts = stats.casts,
+            array_us = stats.array_us(),
+            guard_us = stats.guard_us(),
+            filter_us = stats.filter_us(),
+            cast_us = stats.cast_us(),
+            queries = stats.queries,
             chain = started.elapsed().as_micros(),
         );
     }
@@ -661,7 +687,13 @@ mod tests {
     use super::*;
     use crate::config::Fade;
 
-    fn laser(damage: f32, decay: f32, pierce: bool, stop_mask: u32, max_parts: i32) -> ResolvedType {
+    fn laser(
+        damage: f32,
+        decay: f32,
+        pierce: bool,
+        stop_mask: u32,
+        max_parts: i32,
+    ) -> ResolvedType {
         ResolvedType {
             name: "test".to_owned(),
             range: 1000.0,
@@ -701,9 +733,17 @@ mod tests {
         // decay that reaches zero well inside the range ends the beam there too
         let steep = laser(4.0, 1.0, true, 64, 12);
         assert!((damage_at(&steep, 3.9).unwrap() - 0.1).abs() < 1e-5);
-        assert_eq!(damage_at(&steep, 4.0), None, "0 damage ends the beam, it does not continue");
+        assert_eq!(
+            damage_at(&steep, 4.0),
+            None,
+            "0 damage ends the beam, it does not continue"
+        );
         let zero = laser(0.0, 0.0, true, 64, 12);
-        assert_eq!(damage_at(&zero, 0.0), None, "a 0-damage marker never damages");
+        assert_eq!(
+            damage_at(&zero, 0.0),
+            None,
+            "a 0-damage marker never damages"
+        );
     }
 
     #[test]
@@ -716,10 +756,16 @@ mod tests {
     fn a_stop_category_and_the_part_limit_end_the_beam() {
         let pierce = laser(8.0, 0.0033, true, 64, 12);
         assert!(continues(&pierce, 0x100, 1), "an engine does not stop it");
-        assert!(!continues(&pierce, 0x40, 1), "a block takes damage and stops it");
+        assert!(
+            !continues(&pierce, 0x40, 1),
+            "a block takes damage and stops it"
+        );
         assert!(!continues(&pierce, 0x100, 12), "max_parts reached");
         let unlimited = laser(8.0, 0.0, true, 0, 0);
-        assert!(continues(&unlimited, 0x40, 1000), "0 = unlimited, empty mask");
+        assert!(
+            continues(&unlimited, 0x40, 1000),
+            "0 = unlimited, empty mask"
+        );
     }
 
     /// A hit body is classified by its part index first, then land (ownerless + huge health), then
@@ -757,8 +803,14 @@ mod tests {
     /// the configured `explosive_power` (the 0.7.2 4× retry is gone in 0.8.2).
     #[test]
     fn the_blast_label_reports_the_blast_and_the_fizzle() {
-        assert_eq!(blast_label(524.7, BlastAt::First, true), "yes at 524.7 u (first)");
-        assert_eq!(blast_label(10.0, BlastAt::Last, true), "yes at 10.0 u (last)");
+        assert_eq!(
+            blast_label(524.7, BlastAt::First, true),
+            "yes at 524.7 u (first)"
+        );
+        assert_eq!(
+            blast_label(10.0, BlastAt::Last, true),
+            "yes at 10.0 u (last)"
+        );
         assert!(blast_label(10.0, BlastAt::First, false).starts_with("FIZZLED"));
     }
 
@@ -769,10 +821,17 @@ mod tests {
     fn spread_rotates_the_direction_without_changing_its_length() {
         let d = Vec2 { x: 1.0, y: 0.0 };
         let same = rotate(d, 0.0);
-        assert_eq!((same.x, same.y), (d.x, d.y), "0 is bit-for-bit the same direction");
+        assert_eq!(
+            (same.x, same.y),
+            (d.x, d.y),
+            "0 is bit-for-bit the same direction"
+        );
 
         let right = rotate(d, std::f32::consts::FRAC_PI_2);
-        assert!(right.x.abs() < 1e-6 && (right.y - 1.0).abs() < 1e-6, "{right:?}");
+        assert!(
+            right.x.abs() < 1e-6 && (right.y - 1.0).abs() < 1e-6,
+            "{right:?}"
+        );
         let left = rotate(d, -std::f32::consts::FRAC_PI_2);
         assert!((left.y + 1.0).abs() < 1e-6, "{left:?}");
 
@@ -780,7 +839,10 @@ mod tests {
         for angle in [0.05f32, -0.05, 0.02, -0.02, 3.1416] {
             let turned = rotate(Vec2 { x: 0.6, y: 0.8 }, angle);
             let length = (turned.x * turned.x + turned.y * turned.y).sqrt();
-            assert!((length - 1.0).abs() < 1e-5, "|d| moved with {angle}: {length}");
+            assert!(
+                (length - 1.0).abs() < 1e-5,
+                "|d| moved with {angle}: {length}"
+            );
         }
         let up = rotate(d, 0.05);
         let down = rotate(d, -0.05);

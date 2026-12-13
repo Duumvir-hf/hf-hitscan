@@ -7,6 +7,41 @@ Format: [Keep a Changelog](https://keepachangelog.com/), versions are `MAJOR.MIN
 local (`2026-11-23`, `2026-11-24`). The engine-level detail behind each entry is in
 [docs/DESIGN.md](docs/DESIGN.md).
 
+## [1.0.2] — 2026-12-13
+
+**The 30 ms ray was the guard, not the ray. No gameplay change; a shot's scan is no longer 2–3
+frames.**
+
+The 14:14 dummy-install log (208 shots) reports the scan at **28–42 ms on 166–196 live bodies**, with
+`0 us` in the game's damage calls — the frame hitch the user reports per trigger pull. The cost is
+**163 µs per live body**, and the only per-body work in the loop was the **two `VirtualQuery` calls**
+the scan made (`usize_at` for the array slot, then `readable(body, SCAN_EXTENT)`): ~88 µs per guarded
+read, in game. The per-call price of the syscall could not be pinned down — a benchmark in a separate
+process gave 1.25 µs to 165 µs for the same workload on different runs, so it is not a usable figure
+and the log's effective number is the one to quote.
+
+* `mem::readable_extent` now **remembers the ranges `VirtualQuery` reported** (`[base, end)`) and
+  answers any later address inside one without a syscall. `thread_local`, cleared once per shot by
+  `reset_readable_ranges` in `try_fire`, so a cached proof never outlives its frame.
+* The slot pointer is read with `read` instead of `usize_at`: the single `readable_extent` over the
+  body array already proves every slot, and the per-slot query was the accidental second cost.
+* The summary line gained the breakdown `(array N us, guard N us, filter N us, casts N us, N query)`
+  and the scan tracks them itself, so the next report says which phase moved. `Stats` carries the
+  four timers and the query count; `candidate()` is the per-body filter extracted from the loop only
+  so its cost is separable.
+* Two tests: a proved range is not queried again, and an unmappable address is not readable (57
+  tests total).
+* Artifacts: DLL `EACF24B315D18009B146EB1D67081965FBBDB4CEB0D560BC1D7D1398CE0BDB83` (481 792 B),
+  config untouched (`B39992F6A6AD39E94F283DBBEB7C631B890D4D1BB57F02A2BB6342DF53F15CDA`), zip
+  `hf_hitscan-v1.0.2.zip` `0FB36D7C5EEFCCAE7054F90136603FEA6021D5934D35DC2E578B6BD0642A4E06`
+  (221 375 B).
+* **Play check 2026-12-13 15:21, passed.** 16 shots at the same 130–207 live bodies: scan
+  **42–196 µs** (avg 95), guard 11–141 µs, filter 17–51 µs, casts 2–9 µs, **22–33 query**; user's
+  report: "seems to be working fine". The same 22 queries cost 141 µs on one shot and 11 µs on the
+  next, i.e. a warm query is ~0.5 µs and a cold one ~6 µs — the old 88 µs was the *count* of guarded
+  reads, not a flat syscall price. If `guard` grows again, it is those queries; the raycasts stay at
+  a few µs.
+
 ## [1.0.1] — 2026-11-29
 
 **Runs on builds the Modloader cannot identify. No gameplay change.**

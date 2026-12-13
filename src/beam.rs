@@ -89,7 +89,9 @@ static BEAMS: Mutex<Vec<Beam>> = Mutex::new(Vec::new());
 
 fn beams() -> MutexGuard<'static, Vec<Beam>> {
     // A panic while the lock is held must not disable the beam; the data is a plain list.
-    BEAMS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    BEAMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The game's application clock in seconds, or `None` while the `HGE` object is not usable.
@@ -215,7 +217,10 @@ mod tests {
         assert!(visible(0.0, 0.08));
         assert!(visible(0.079, 0.08));
         assert!(!visible(0.08, 0.08), "the lifetime is exclusive");
-        assert!(!visible(-0.001, 0.08), "a clock reset is not a ghost beam (H11)");
+        assert!(
+            !visible(-0.001, 0.08),
+            "a clock reset is not a ghost beam (H11)"
+        );
         assert!(!visible(0.0, 0.0), "seconds 0 draws nothing");
     }
 
@@ -236,6 +241,10 @@ mod tests {
         // A fade past the end and a NaN factor cannot corrupt the colour byte order.
         assert_eq!(with_fade(0xFFFF_3322, -1.0), 0x00FF_3322);
         assert_eq!(with_fade(0xFFFF_3322, f32::NAN), 0x00FF_3322);
-        assert_eq!(with_fade(0xFFFF_3322, 2.0), 0xFFFF_3322, "alpha stays a byte");
+        assert_eq!(
+            with_fade(0xFFFF_3322, 2.0),
+            0xFFFF_3322,
+            "alpha stays a byte"
+        );
     }
 }
